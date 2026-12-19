@@ -332,7 +332,7 @@ impl Daemon {
 
             Control::Revoke { fingerprint } => {
                 self.store.revoke(&fingerprint)?;
-                // Pairing records authorize TCP sessions only.
+                // USB rechecks the shared host list independently of vsock.
                 if self.store.config.backend == Backend::Vsock {
                     return Ok(self.status());
                 }
@@ -403,28 +403,13 @@ impl Daemon {
         {
             super::services::ShellArgs::parse(&name)?;
         }
-        let (a, b) = ipc::pair()?;
-        let (data, child_data) = if bind {
-            ipc::pair()?
-        } else {
-            let (x, y) = UnixStream::pair()?;
-            (x.into(), y.into())
-        };
-        let child = ipc::spawn("service", b.as_raw_fd())?;
-        drop(b);
-        ipc::send(
-            a.as_raw_fd(),
-            &ServiceStart {
-                name: name.clone(),
-                root: self.root,
-                private_pts: self.store.config.private_pts,
-                test: self.test,
-                bind,
-            },
-            &[child_data.as_raw_fd()],
-        )?;
-        drop(a);
-        drop(child_data);
+        let (child, data) = launch_service(ServiceStart {
+            name,
+            root: self.root,
+            private_pts: self.store.config.private_pts,
+            test: self.test,
+            bind,
+        })?;
         let mut service = Service {
             child,
             transport,
@@ -570,6 +555,22 @@ impl Daemon {
     }
 }
 
+pub(super) fn launch_service(start: ServiceStart) -> Result<(Child, OwnedFd)> {
+    let (a, b) = ipc::pair()?;
+    let (data, child_data) = if start.bind {
+        ipc::pair()?
+    } else {
+        let (x, y) = UnixStream::pair()?;
+        (x.into(), y.into())
+    };
+    let child = ipc::spawn("service", b.as_raw_fd())?;
+    drop(b);
+    ipc::send(a.as_raw_fd(), &start, &[child_data.as_raw_fd()])?;
+    drop(a);
+    drop(child_data);
+    Ok((child, data))
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.stop_worker();
@@ -616,6 +617,7 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
         retry_at: Instant::now(),
         failures: 0,
     };
+    let mut usb = super::usb::Manager::default();
     let mut property_check = Instant::now() - Duration::from_secs(1);
     let mut network_check = Instant::now() - Duration::from_secs(10);
     // The Android settings command can take hundreds of milliseconds. Keep
@@ -704,6 +706,18 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
             || property_check.elapsed() >= Duration::from_millis(250)
         {
             property_check = Instant::now();
+            if !test {
+                let mode = if d.store.config.enabled {
+                    d.store.config.usb
+                } else {
+                    config::UsbMode::Off
+                };
+                if let Err(error) = usb.update(mode, !d.store.hosts.is_empty(), |message| {
+                    d.log(&format!("USB: {message}"))
+                }) {
+                    d.log(&format!("USB: {error:#}"));
+                }
+            }
             if !d.store.config.enabled {
                 d.stop("disabled", "Disabled in settings");
             } else {

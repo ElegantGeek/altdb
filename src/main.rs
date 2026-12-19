@@ -33,6 +33,19 @@ fn run() -> Result<()> {
             ensure!(args.len() == 1, "unexpected daemon options");
             daemon::run(path, false)
         }
+        "usb-managed" if args.len() == 1 => altdb::unix::usb::managed(),
+        "usb-guard" if args.len() == 1 => altdb::unix::usb::guard(),
+        "usb-session" => {
+            use altdb::unix::usb::{self, Lifetime};
+            match &args[1..] {
+                [] => usb::run(Lifetime::Runtime, false),
+                [flag] if flag == "--standalone" => usb::run(Lifetime::Runtime, true),
+                [flag] if flag == "--early" => usb::run(Lifetime::Boot, true),
+                [flag] if flag == "--until-boot-complete" => usb::run(Lifetime::Boot, false),
+                _ => bail!("invalid USB session mode"),
+            }
+        }
+        "usb-worker" if args.len() == 1 => altdb::unix::usb::worker(),
         "worker" => worker::run(),
         "service" => services::run(),
         "pty" => pty::run(),

@@ -1,12 +1,12 @@
 # altdb
 
-A standalone, TLS-only ADB daemon for KernelSU over local-network TCP or guest-to-host `vsock`.
+A standalone ADB daemon for KernelSU with TLS over TCP or guest-to-host `vsock`, plus optional USB rescue.
 
 Connect with the standard `adb` client and manage pairing, ports, interfaces, and permissions from the KernelSU WebUI. System `adbd` and its existing keys are left untouched.
 
 ## Highlights
 
-- **TLS 1.3 only**: TCP connections use 6-digit SPAKE2 pairing and per-host key authorization with no plaintext fallback. `vsock` authenticates the VM host (CID 2) directly via TLS without pairing.
+- **TLS 1.3 for network transports**: TCP connections use 6-digit SPAKE2 pairing and per-host key authorization with no plaintext fallback. `vsock` authenticates the VM host (CID 2) directly via TLS without pairing.
 - **Privilege separation**: Network parsing runs in an unprivileged `altdb_net` worker (UID 2000, root escalation blocked via KernelSU), while each ADB service runs in its own isolated child process.
 - **Everyday ADB support**: Interactive and non-interactive shell, `push`/`pull` file sync, app install/uninstall, `logcat`, `reboot`, and `forward`/`reverse` port forwarding.
 - **Flexible networking**: Auto-binds active Wi-Fi IPv4 interfaces with mDNS discovery by default, or bind specific interfaces (Ethernet, VPN, cellular) with per-interface socket binding and ingress filtering.
@@ -47,6 +47,7 @@ All options are configured from the module WebUI:
 | Setting | Default | Description |
 | --- | --- | --- |
 | **Transport backend** | `TCP` | Choose between `TCP` and `vsock`. Switching disconnects sessions and closes pairing; TCP settings are saved while hidden in `vsock` mode. |
+| **USB** | `Off` | `Boot only` provides rescue access until Android finishes booting. `Always` also watches for USB connections after boot. System adbd has priority. |
 | **Connection port** *(TCP)* | `Random` | Use a random port or a fixed port (`1024–65535`). Port conflicts are reported as an error. `vsock` always listens on port `5555`. |
 | **mDNS discovery** *(TCP)* | `On` | Advertises connection and pairing services on bound LAN interfaces (`Wi-Fi` / Ethernet). Interfaces that reject multicast are skipped without blocking startup. |
 | **Network interfaces** *(TCP)* | `Auto (Wi-Fi)` | Automatically binds active Wi-Fi IPv4 interfaces when none are selected, or binds only selected interfaces (Ethernet, VPN, cellular, etc.) with per-interface socket binding and ingress filtering. |
@@ -60,6 +61,12 @@ All options are configured from the module WebUI:
 - Sessions start with `shell` permissions by default; access to `su` follows KernelSU's grant for `shell`.
 - After `adb root`, new shells append `/data/adb/ksu/bin` to `PATH`. Interactive shells load `/data/adb/ksu/.ksurc` when present, matching KernelSU; non-interactive commands (`adb shell <cmd>`, `adb exec-out <cmd>`) do not. Running `adb unroot` restores the default environment for new shells.
 - Module updates preserve settings and paired computers (hot install restarts the daemon and disconnects active sessions without requiring re-pairing). Uninstalling removes altdb's own data directory (`/data/adb/altdb`).
+
+## USB rescue
+
+Pair the computer over TCP once, then select **USB** in Settings. The paired key works offline with the stock adb client. USB uses ADB AUTH with no transport encryption. Use a trusted cable and host. Shell, PTY, exec and file sync run as the Android shell user. USB does not expose new pairing, adb root or port forwarding.
+
+USB requires a device-mode controller, an existing ConfigFS gadget with a configuration, and FunctionFS support. The controller discovers the layout at runtime, including single-gadget setups and configurations without MTP. It never creates or deletes a gadget. Firmware support varies. Adding an interface or handing control back to Android can briefly interrupt other USB functions. Open a new shell after enumeration. Use **Diagnostics** to check USB events. The connection count covers the network backend.
 
 ## vsock Backend
 
@@ -89,7 +96,7 @@ altdb doctor           # Check KernelSU version, UAPI, and escalation isolation
 
 ## Scope & Troubleshooting
 
-- **Not supported**: USB gadget transport, JDWP/IDE debugging, incremental installation, `remount`, `verity`, and recovery sideload. Some commands remain subject to device permissions.
+- **Not supported**: JDWP/IDE debugging, incremental installation, `remount`, `verity`, and recovery sideload. Some commands remain subject to device permissions.
 - **Connection issues**: Check the status reason and **Diagnostics** log in the WebUI, confirm system USB/wireless debugging is off, run `altdb doctor` if the service is unavailable, and try the manual `adb connect` command shown on the page.
 
 ## Documentation

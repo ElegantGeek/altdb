@@ -36,7 +36,7 @@ root 服务本身具有设备 root 权限，能修改系统与模块；不把允
 - 使用 BoringSSL SPAKE2，HKDF-SHA256、AES-128-GCM；nonce 为 12 字节，其中前 8 字节是独立的 LE 收发计数。
 - PeerInfo 为 8192 字节：电脑发送 Android RSA 公钥；设备返回持久 GUID。
 - 验证主机 PeerInfo 并成功保存授权后，才发送设备 PeerInfo 作为成功响应；保存失败不会向电脑确认配对。
-- 连接从 CNXN / STLS 升级至 TLS 1.3，客户端必须出示证书并证明持有私钥。TCP 核对授权表中的 SHA256(SPKI)，vsock 使用内核提供的宿主 CID 授权。没有旧式 AUTH/明文回退；关闭 session cache / tickets。
+- TCP 和 vsock 连接从 CNXN / STLS 升级至 TLS 1.3，客户端必须出示证书并证明持有私钥。TCP 核对授权表中的 SHA256(SPKI)，vsock 使用内核提供的宿主 CID 授权。没有旧式 AUTH/明文回退；关闭 session cache / tickets。
 - TLS 握手未完成的连接十秒后被网络主循环关闭；单次配对尝试二十秒，整体窗口五分钟。
 
 TCP 授权撤销同时删除磁盘记录、结束 root 管理的该主机会话，并通知网络进程关闭连接。网络侧在认证请求发出前登记主机身份，避免授权更新与认证回执之间的竞态；root 侧每次启动服务再次核对连接授权。
@@ -61,7 +61,7 @@ SYNC 子进程按 shell/root 权限访问文件。路径最长 1024 字节，DAT
 
 `Config.backend` 在 `tcp` 与 `vsock` 间选择，缺省为 TCP。`socket.rs` 封装监听与字节流，TLS、SPAKE2 和 ADB 流复用层使用同一套实现。TCP 的 NODELAY、keepalive 与 USER_TIMEOUT 只用于 TCP socket。root 创建监听后通过 SCM_RIGHTS 交给降权 worker；SELinux 对继承的 vsock socket 单独授予收发、accept、选项和关闭权限。
 
-vsock 绑定 CID_ANY，向状态接口报告 `/dev/vsock` 查询到的客体 CID 和实际端口；仅接受宿主 CID 2 在端口 5555 建立连接。宿主使用自己的 ADB 密钥直接完成 TLS 握手，配对记录只在 TCP 模式生效。该后端跳过网卡枚举和 mDNS。TCP 的端口、网卡及 mDNS 配置仍持久化，在 vsock 模式下隐藏；改变这些配置不会重建 vsock listener 或 worker。
+vsock 绑定 CID_ANY，向状态接口报告 `/dev/vsock` 查询到的客体 CID 和实际端口；仅接受宿主 CID 2 在端口 5555 建立连接。宿主使用自己的 ADB 密钥直接完成 TLS 握手，vsock 不使用配对记录。独立的 USB 会话仍需已配对主机。该后端跳过网卡枚举和 mDNS。TCP 的端口、网卡及 mDNS 配置仍持久化，在 vsock 模式下隐藏；改变这些配置不会重建 vsock listener 或 worker。
 
 TCP 与 vsock 共用原生调试检查：USB / 无线调试开启，或系统 adbd 仍在运行时，关闭配对、连接、转发和监听；确认调试关闭且 adbd 停止后，才以 shell 权限恢复。设置不可读时的暂停和已运行连接的有限宽限也保持一致。`post-fs-data` 提前启动管理进程和控制接口；首次调试状态尚不能确认时，传输保持暂停。vsock 只在检查通过后跳过网卡发现，直接创建 AF_VSOCK 监听。
 
@@ -86,6 +86,17 @@ mDNS 监听仅在已绑定的局域网接口（Wi-Fi 与物理以太网）上绑
 安装器提供 `KSU_HAS_HOT_INSTALL=true` 时，customize.sh 请求热安装并指定 hotinstall.sh。KernelSU 换入新模块目录、加载 sepolicy.rule 后执行钩子；钩子强制停止旧 daemon 和看护脚本，等待两个持久锁释放，再以独立标准输入输出后台启动新版 watchdog.sh。停止与启动均显式使用 `/data/adb/ksu/bin/busybox sh` 并保留 standalone 模式，避免 nohup 经 PATH 启动系统 sh 后丢失 flock 等 applet。停止阶段的 CLI 限时五秒，两个锁共用二十秒等待预算；已开机时再给控制接口四秒就绪时间，失败则在安装日志提示。daemon 最近一次启动的输出保存在私有目录的 service.log。热安装会断开现有会话，配置、身份和配对记录保留；不支持热安装的安装器继续走重启流程。接口依据：[KernelSU 热安装提交](https://github.com/tiann/KernelSU/commit/200818cabf8ff8ba857dee068c5fae5ae63ae6aa)。
 
 [KernelSU 的软重启流程](https://github.com/tiann/KernelSU/blob/main/userspace/ksud/src/soft_reboot.rs)在替换待更新模块前执行 `emulated-soft-reboot.sh`。没有 `update` 标记时直接返回，保留 daemon 和现有会话；有标记时写入持久目录中的 `service.stop`，通过 `ctl stop` 请求 daemon 清理退出，并等待看护脚本和 daemon 的锁释放。看护脚本在等待开机、运行和崩溃退避期间均响应停止请求，新看护脚本取得锁后才清除该请求。走重启更新路径时，仅安装更新不会立即停止服务。不支持热安装时，首次从不含此钩子的旧版本升级应完整重启一次，使后续软重启能调用已安装的钩子。
+
+## USB 救援
+
+`Config.usb` 的三个值为 `off`、`boot` 和 `always`，缺省为 `off`。总开关关闭或配对列表为空时，管理进程停止 USB。切换 USB 不重建网络监听。查看 WebUI 诊断日志或 `altdb ctl logs` 中的 `USB` 记录可以区分挂载、认证、释放和避让。连接计数仍只统计网络后端。
+
+- Rust 控制进程从系统属性或 UDC 状态选择控制器，扫描 ConfigFS 中已有的 Gadget 和配置，优先使用绑定到该控制器的配置。单 Gadget、不同配置名和非 MTP 函数均可参与发现。只添加自己的 FunctionFS 函数，不创建或删除 Gadget。控制器重新枚举会短暂影响同一配置中的其他功能。
+- FunctionFS 优先用 `fsopen`、`fsconfig` 和 `fsmount` 创建独立挂载对象，使用 `openat` 相对挂载 FD 打开 ep0、ep1、ep2。挂载 FD 随会话释放，不调用 `move_mount`，也不需要复制挂载命名空间。挂载对象仍有自己的 mnt_id。
+- 若内核不支持新接口或系统拒绝该挂载方式，辅助线程调用 `unshare(CLONE_NEWNS)`，仅将覆盖挂载点的现有数据挂载设为非递归 `MS_PRIVATE`，再用传统 `mount`。会话持有辅助线程的命名空间 FD，服务进程保留原命名空间。隔离失败时终止会话。端点注册、认证失败或设备忙不会触发重新挂载。ConfigFS 的 USB 函数和物理枚举仍然可观察。
+- 仅开机模式在系统调试服务接管、授权失效或 `sys.boot_completed=1` 时让出。启动早期读取原生属性与进程，不依赖网络或设置服务。早期优先使用空闲的备用 Gadget，没有备用时可使用现有空配置。主配置开始接管后让出控制器，尝试加入待绑定配置或已枚举的复合设备。控制器交接会断开原 Shell，仍有一段不可用的窗口。
+- 永久模式在开机救援结束后继续观察系统 USB，原生 adbd 优先。在已枚举的连接上加入临时 ADB 函数时需要重新枚举。未认证时不循环打断同一次连接。退出时复查链接归属，独立 guard 监视控制进程的 IPC，异常关闭时尝试回滚。
+- USB 使用 stock ADB AUTH，数据没有 TLS 加密。只信任已有的 TCP 配对密钥，vsock 的宿主授权不延伸到 USB。解析和签名验证在受限的 `altdb_net` 进程内完成。服务以 shell 权限运行，支持 shell、PTY、exec 和 SYNC。KernelSU 对 shell 的 su 授权仍然生效。
 
 ## 代码导航
 

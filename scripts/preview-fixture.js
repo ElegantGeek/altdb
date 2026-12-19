@@ -7,6 +7,7 @@ const fixture = {
     config: {
         enabled: true,
         backend: 'tcp',
+        usb: 'off',
         port_mode: 'random',
         fixed_port: 5555,
         mdns_enabled: true,

@@ -1,5 +1,8 @@
 const english = {
   backend: 'Backend',
+  usb_off: 'Off',
+  usb_boot: 'Boot only',
+  usb_always: 'Always',
   language: 'Language',
   language_auto: 'System',
   dismiss: 'Dismiss',
@@ -74,6 +77,9 @@ export const messages = {
   en: english,
   'zh-CN': {
     backend: '传输后端',
+    usb_off: '关闭',
+    usb_boot: '仅开机',
+    usb_always: '永久',
     language: '语言',
     language_auto: '跟随系统',
     dismiss: '关闭',
