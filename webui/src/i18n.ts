@@ -70,7 +70,7 @@ const english = {
   timeout: 'Request timed out, retrying',
   ai_copied: 'AI prompt copied',
   ai_prompt:
-    '[altdb wireless pairing] Connect to my phone over ADB\nPairing code: {code} (window expires in {time})\nPair endpoint → connect endpoint:\n{rows}\n1. adb pair <pair endpoint> {code}\n2. adb connect <connect endpoint>\n3. adb devices\nUnreachable: forward both ports via EasyTier, then use 127.0.0.1:<local port>\nExpired: ask me to regenerate the code',
+    '[altdb wireless pairing] Connect to my phone over ADB\nPairing code: {code} (window expires in {time})\nPair endpoint: {pair}\nConnect endpoint: {connect}\n1. adb pair <pair endpoint> {code}\n2. adb connect <connect endpoint>\n3. adb devices\nUnreachable: forward both ports via EasyTier, then use 127.0.0.1:<local port>\nExpired: ask me to regenerate the code',
 } as const;
 
 export type MessageKey = keyof typeof english;
@@ -151,7 +151,7 @@ export const messages = {
     timeout: '请求超时，正在重试',
     ai_copied: '已复制 AI 接入提示词',
     ai_prompt:
-      '【altdb 无线调试接入】用 ADB 连接我的手机\n配对码：{code}（剩余时间 {time}）\n配对地址 → 连接地址：\n{rows}\n1. adb pair <配对地址> {code}\n2. adb connect <连接地址>\n3. adb devices 确认\n地址不通：用 EasyTier 转发配对/连接端口，改连 127.0.0.1:<本地端口>\n窗口过期：让我重新生成配对码',
+      '【altdb 无线调试接入】用 ADB 连接我的手机\n配对码：{code}（剩余时间 {time}）\n配对地址：{pair}\n连接地址：{connect}\n1. adb pair <配对地址> {code}\n2. adb connect <连接地址>\n3. adb devices 确认\n地址不通：用 EasyTier 转发配对/连接端口，改连 127.0.0.1:<本地端口>\n窗口过期：让我重新生成配对码',
   } satisfies Record<MessageKey, string>,
 };
 
@@ -276,13 +276,17 @@ export function buildPairingPrompt(
   if (!pairing) return '';
   const left = Math.max(0, pairing.expires_at - nowSeconds);
   const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  const pair = [...new Set(pairing.endpoints.map(stripVsock))];
   const connects = status.endpoints.map(stripVsock);
-  const rows = pairing.endpoints
-    .map(stripVsock)
-    .map((pair) => {
-      const match = connects.find((connect) => hostOf(connect) === hostOf(pair));
-      return match ? `${pair} → ${match}` : pair;
-    })
-    .join('\n');
-  return translate('ai_prompt', locale, { code: pairing.code, rows, time });
+  const matched = pair
+    .map((address) => connects.find((connect) => hostOf(connect) === hostOf(address)))
+    .filter((connect): connect is string => Boolean(connect));
+  const connect =
+    matched.length === pair.length ? matched.join(locale === 'zh-CN' ? '、' : ', ') : '';
+  return translate('ai_prompt', locale, {
+    code: pairing.code,
+    time,
+    pair: pair.join(locale === 'zh-CN' ? '、' : ', '),
+    connect,
+  });
 }
