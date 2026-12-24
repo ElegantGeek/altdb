@@ -1,5 +1,6 @@
 import { exec } from 'kernelsu';
 import {
+  buildPairingPrompt,
   languageStorageKey,
   preference,
   resolveLocale,
@@ -201,11 +202,37 @@ function payload(value: unknown): string {
     .replace(/=+$/, '');
 }
 
+const RPC_TIMEOUT_MS = 6000;
+const POLL_STALE_MS = 8000;
+
+// The KernelSU bridge resolves through a WebView callback. When the app is
+// backgrounded, the callback can be suspended indefinitely; without a timeout
+// the pending flag (polling/busy) would stay set and the page would never
+// refresh again.
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new UiError('timeout')), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function rpc<T>(request: object): Promise<T> {
   // Only a fixed binary and a base64url alphabet enter the shell command.
   const encoded = payload(request);
   if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new UiError('encoding_failed');
-  const result = await exec(`/data/adb/modules/altdb/bin/altdb ctl --request '${encoded}'`);
+  const result = await withTimeout(
+    exec(`/data/adb/modules/altdb/bin/altdb ctl --request '${encoded}'`),
+    RPC_TIMEOUT_MS,
+  );
   if (!result.stdout.trim()) throw new UiError('no_service');
   let reply: { ok: boolean; data?: T; error?: string };
   try {
@@ -367,6 +394,57 @@ function renderCommands(id: string, addresses: string[], verb: string) {
     row.append(code, button);
     parent.append(row);
   }
+}
+
+function renderPairPrompt(status: Status) {
+  const parent = get('pair-ai');
+  if (!status.pairing) {
+    parent.hidden = true;
+    parent.dataset.signature = '';
+    parent.replaceChildren();
+    return;
+  }
+  parent.hidden = false;
+  // Exclude the expiry time so polling does not rebuild the row every second.
+  const signature = JSON.stringify([
+    locale,
+    status.pairing.code,
+    status.pairing.endpoints,
+    status.endpoints,
+  ]);
+  if (parent.dataset.signature === signature) return;
+  parent.dataset.signature = signature;
+  parent.replaceChildren();
+  const row = document.createElement('div');
+  row.className = 'command ai-command';
+  const code = document.createElement('code');
+  code.className = 'ai-preview';
+  const prompt = buildPairingPrompt(status, locale);
+  code.textContent = prompt;
+  code.title = prompt;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'copy-btn';
+  setCopyButtonContent(button, false);
+  let resetTimer: number | undefined;
+  button.onclick = () => {
+    const latest = current ?? status;
+    void copyText(buildPairingPrompt(latest, locale)).then((ok) => {
+      if (ok) {
+        setCopyButtonContent(button, true);
+        showToast('ai_copied');
+        if (resetTimer !== undefined) window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          setCopyButtonContent(button, false);
+          resetTimer = undefined;
+        }, 1500);
+      } else {
+        showToast('copy_failed', true);
+      }
+    });
+  };
+  row.append(code, button);
+  parent.append(row);
 }
 
 function renderPairDigits(code: string) {
@@ -679,6 +757,8 @@ function render(status: Status) {
     timePill.classList.remove('accent');
   }
 
+  renderPairPrompt(status);
+
   const pairToggle = get<HTMLButtonElement>('pair-toggle');
   pairToggle.textContent = t(status.pairing ? 'pair_stop' : 'pair_start');
   pairToggle.className = status.pairing ? 'btn-danger-outline btn-full' : 'btn-primary btn-full';
@@ -949,11 +1029,18 @@ get('copy-logs').addEventListener('click', () => {
   void copyWithToast(formatLogLines(logs), 'logs_copied');
 });
 
+let pollToken = 0;
+let pollStartedAt = 0;
+
 async function refresh() {
-  if (busy || polling || document.hidden) return;
+  if (busy || document.hidden) return;
+  if (polling && Date.now() - pollStartedAt < POLL_STALE_MS) return;
+  const token = ++pollToken;
   polling = true;
+  pollStartedAt = Date.now();
   try {
     const status = await rpc<Status>({ op: 'status' });
+    if (token !== pollToken) return;
     const recovered = unavailable;
     unavailable = false;
     if (recovered) clearError();
@@ -963,6 +1050,10 @@ async function refresh() {
       void fetchLogs(true);
     }
   } catch (error) {
+    if (token !== pollToken) return;
+    // A suspended bridge callback is expected after returning from the
+    // background; keep the last good view and let the next poll retry.
+    if (current && error instanceof UiError && error.key === 'timeout') return;
     unavailable = true;
     if (current) render(current);
     else {
@@ -976,9 +1067,29 @@ async function refresh() {
     }
     failure(error);
   } finally {
-    polling = false;
+    if (token === pollToken) polling = false;
   }
 }
+
+// While another app is in front, the WebView may pause timers or suspend a
+// pending bridge callback. On return, drop any in-flight poll and refresh at
+// once so the page does not stay on an outdated pairing state.
+function resumeAfterVisibility() {
+  if (document.hidden || busy) return;
+  if (polling) {
+    pollToken += 1;
+    polling = false;
+  }
+  void refresh();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) resumeAfterVisibility();
+});
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) resumeAfterVisibility();
+});
+window.addEventListener('focus', resumeAfterVisibility);
 
 localize();
 void refresh();
