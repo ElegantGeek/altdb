@@ -396,55 +396,75 @@ function renderCommands(id: string, addresses: string[], verb: string) {
   }
 }
 
+let pairPromptTimer: number | undefined;
+
+function clearPairPromptTimer() {
+  if (pairPromptTimer !== undefined) {
+    window.clearTimeout(pairPromptTimer);
+    pairPromptTimer = undefined;
+  }
+}
+
 function renderPairPrompt(status: Status) {
   const parent = get('pair-ai');
-  if (!status.pairing) {
+  const prompt = buildPairingPrompt(status, locale);
+  if (!prompt) {
     parent.hidden = true;
     parent.dataset.signature = '';
+    clearPairPromptTimer();
     parent.replaceChildren();
     return;
   }
   parent.hidden = false;
-  // Exclude the expiry time so polling does not rebuild the row every second.
+  // Rebuild the row only when its inputs change; the countdown in the preview
+  // and the tooltip is refreshed in place on every poll so it matches the copy.
   const signature = JSON.stringify([
     locale,
-    status.pairing.code,
-    status.pairing.endpoints,
+    status.pairing?.code,
+    status.pairing?.endpoints,
     status.endpoints,
   ]);
-  if (parent.dataset.signature === signature) return;
-  parent.dataset.signature = signature;
-  parent.replaceChildren();
-  const row = document.createElement('div');
-  row.className = 'command ai-command';
-  const code = document.createElement('code');
-  code.className = 'ai-preview';
-  const prompt = buildPairingPrompt(status, locale);
-  code.textContent = prompt;
-  code.title = prompt;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'copy-btn';
-  setCopyButtonContent(button, false);
-  let resetTimer: number | undefined;
-  button.onclick = () => {
-    const latest = current ?? status;
-    void copyText(buildPairingPrompt(latest, locale)).then((ok) => {
-      if (ok) {
-        setCopyButtonContent(button, true);
-        showToast('ai_copied');
-        if (resetTimer !== undefined) window.clearTimeout(resetTimer);
-        resetTimer = window.setTimeout(() => {
-          setCopyButtonContent(button, false);
-          resetTimer = undefined;
-        }, 1500);
-      } else {
+  if (parent.dataset.signature !== signature) {
+    clearPairPromptTimer();
+    parent.dataset.signature = signature;
+    parent.replaceChildren();
+    const row = document.createElement('div');
+    row.className = 'command ai-command';
+    const code = document.createElement('code');
+    code.className = 'ai-preview';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'copy-btn';
+    setCopyButtonContent(button, false);
+    button.onclick = () => {
+      const text = buildPairingPrompt(current ?? status, locale);
+      if (!text) {
         showToast('copy_failed', true);
+        void refresh();
+        return;
       }
-    });
-  };
-  row.append(code, button);
-  parent.append(row);
+      void copyText(text).then((ok) => {
+        if (ok) {
+          setCopyButtonContent(button, true);
+          showToast('ai_copied');
+          clearPairPromptTimer();
+          pairPromptTimer = window.setTimeout(() => {
+            setCopyButtonContent(button, false);
+            pairPromptTimer = undefined;
+          }, 1500);
+        } else {
+          showToast('copy_failed', true);
+        }
+      });
+    };
+    row.append(code, button);
+    parent.append(row);
+  }
+  const preview = parent.querySelector<HTMLElement>('code.ai-preview');
+  if (preview && preview.textContent !== prompt) {
+    preview.textContent = prompt;
+    preview.title = prompt;
+  }
 }
 
 function renderPairDigits(code: string) {
@@ -736,11 +756,15 @@ function render(status: Status) {
 
   renderCommands('endpoints', status.endpoints, 'connect');
 
-  get('pair-panel').hidden = !status.pairing;
-  if (status.pairing) {
-    renderPairDigits(status.pairing.code);
-    renderCommands('pair-endpoints', status.pairing.endpoints, 'pair');
-    const left = Math.max(0, status.pairing.expires_at - Math.floor(Date.now() / 1000));
+  // A window whose expiry has passed is closed even if the daemon tick has not
+  // cleared it yet.
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const pairing = status.pairing && status.pairing.expires_at > nowSeconds ? status.pairing : null;
+  get('pair-panel').hidden = !pairing;
+  if (pairing) {
+    renderPairDigits(pairing.code);
+    renderCommands('pair-endpoints', pairing.endpoints, 'pair');
+    const left = Math.max(0, pairing.expires_at - nowSeconds);
     const progress = get<HTMLProgressElement>('pair-progress');
     progress.max = PAIR_WINDOW_SECONDS;
     progress.value = Math.min(PAIR_WINDOW_SECONDS, left);
@@ -760,8 +784,8 @@ function render(status: Status) {
   renderPairPrompt(status);
 
   const pairToggle = get<HTMLButtonElement>('pair-toggle');
-  pairToggle.textContent = t(status.pairing ? 'pair_stop' : 'pair_start');
-  pairToggle.className = status.pairing ? 'btn-danger-outline btn-full' : 'btn-primary btn-full';
+  pairToggle.textContent = t(pairing ? 'pair_stop' : 'pair_start');
+  pairToggle.className = pairing ? 'btn-danger-outline btn-full' : 'btn-primary btn-full';
   pairToggle.disabled = busy || unavailable || status.state !== 'running';
 
   if (!initialized) {
@@ -1031,6 +1055,8 @@ get('copy-logs').addEventListener('click', () => {
 
 let pollToken = 0;
 let pollStartedAt = 0;
+let pollTimeouts = 0;
+const POLL_TIMEOUT_LIMIT = 3;
 
 async function refresh() {
   if (busy || document.hidden) return;
@@ -1041,6 +1067,7 @@ async function refresh() {
   try {
     const status = await rpc<Status>({ op: 'status' });
     if (token !== pollToken) return;
+    pollTimeouts = 0;
     const recovered = unavailable;
     unavailable = false;
     if (recovered) clearError();
@@ -1051,9 +1078,13 @@ async function refresh() {
     }
   } catch (error) {
     if (token !== pollToken) return;
+    const timedOut = error instanceof UiError && error.key === 'timeout';
+    pollTimeouts = timedOut ? pollTimeouts + 1 : 0;
     // A suspended bridge callback is expected after returning from the
-    // background; keep the last good view and let the next poll retry.
-    if (current && error instanceof UiError && error.key === 'timeout') return;
+    // background; keep the last good view and let the next poll retry. After a
+    // few consecutive timeouts the bridge is treated as stuck and the view
+    // degrades to unavailable like any other failure.
+    if (current && timedOut && pollTimeouts < POLL_TIMEOUT_LIMIT) return;
     unavailable = true;
     if (current) render(current);
     else {

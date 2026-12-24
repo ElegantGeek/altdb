@@ -47,10 +47,16 @@ test('pairing prompt handles closed windows, unmatched endpoints and vsock prefi
     'en',
     1000,
   );
-  assert.match(expired, /Pairing code: 000123/);
-  assert.match(expired, /window expires in 0:00/);
-  assert.match(expired, /\nPair endpoint: 10\.0\.0\.8:43981\n/);
-  assert.doesNotMatch(expired, /\nConnect endpoint: 10\.0\.0\.9:5555/);
+  assert.equal(expired, '');
+  assert.equal(
+    buildPairingPrompt(
+      { endpoints: ['10.0.0.9:5555'], pairing: { code: '1', expires_at: 1000, endpoints: [] } },
+      'en',
+      1000,
+    ),
+    '',
+    'a window expiring exactly now is closed',
+  );
   const vsock = buildPairingPrompt(
     {
       endpoints: ['vsock:3:5555'],
@@ -62,4 +68,59 @@ test('pairing prompt handles closed windows, unmatched endpoints and vsock prefi
   assert.match(vsock, /配对地址：3:43981\n/);
   assert.match(vsock, /连接地址：3:5555\n/);
   assert.match(vsock, /剩余时间 1:00/);
+});
+
+test('pairing prompt falls back to the live connect list when a pair endpoint has no match', () => {
+  const partial = buildPairingPrompt(
+    {
+      endpoints: ['10.0.0.9:5555', '192.168.1.5:5555'],
+      pairing: {
+        code: '222222',
+        expires_at: 1060,
+        endpoints: ['10.0.0.8:43981', '192.168.1.5:43981'],
+      },
+    },
+    'en',
+    1000,
+  );
+  assert.match(partial, /\nConnect endpoint: 10\.0\.0\.9:5555, 192\.168\.1\.5:5555\n/);
+  assert.match(partial, /2\. adb connect <connect endpoint>/);
+  assert.doesNotMatch(partial, /none yet/);
+
+  const none = buildPairingPrompt(
+    {
+      endpoints: [],
+      pairing: { code: '333333', expires_at: 1060, endpoints: ['10.0.0.8:43981'] },
+    },
+    'zh-CN',
+    1000,
+  );
+  assert.match(none, /\n连接地址：（暂无，稍后重新复制）\n/);
+  assert.doesNotMatch(none, /\{connect\}/);
+  const noneEn = buildPairingPrompt(
+    {
+      endpoints: [],
+      pairing: { code: '333333', expires_at: 1060, endpoints: ['10.0.0.8:43981'] },
+    },
+    'en',
+    1000,
+  );
+  assert.match(noneEn, /\nConnect endpoint: \(none yet; copy again once the network is ready\)\n/);
+
+  const noPairEndpoints = buildPairingPrompt(
+    {
+      endpoints: ['10.0.0.9:5555'],
+      pairing: { code: '444444', expires_at: 1060, endpoints: [] },
+    },
+    'en',
+    1000,
+  );
+  assert.match(noPairEndpoints, /\nPair endpoint: 10\.0\.0\.9:5555\n/);
+  assert.match(noPairEndpoints, /\nConnect endpoint: 10\.0\.0\.9:5555\n/);
+  const missingEndpoints = buildPairingPrompt(
+    { pairing: { code: '555555', expires_at: 1060, endpoints: ['10.0.0.8:43981'] } },
+    'en',
+    1000,
+  );
+  assert.match(missingEndpoints, /\nConnect endpoint: \(none yet/);
 });
