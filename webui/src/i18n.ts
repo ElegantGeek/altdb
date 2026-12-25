@@ -69,9 +69,6 @@ const english = {
   invalid_port: 'Port must be 1024–65535',
   timeout: 'Request timed out, retrying',
   ai_copied: 'AI prompt copied',
-  ai_no_connect: '(none yet; copy again once the network is ready)',
-  ai_prompt:
-    '[altdb wireless pairing] Connect to my phone over ADB\nPairing code: {code} (window expires in {time})\nPair endpoint: {pair}\nConnect endpoint: {connect}\n1. adb pair <pair endpoint> {code}\n2. adb connect <connect endpoint>\n3. adb devices\nUnreachable: forward both ports via EasyTier, then use 127.0.0.1:<local port>\nExpired: ask me to regenerate the code',
 } as const;
 
 export type MessageKey = keyof typeof english;
@@ -151,9 +148,6 @@ export const messages = {
     invalid_port: '端口范围需为 1024–65535',
     timeout: '请求超时，正在重试',
     ai_copied: '已复制 AI 接入提示词',
-    ai_no_connect: '（暂无，稍后重新复制）',
-    ai_prompt:
-      '【altdb 无线调试接入】用 ADB 连接我的手机\n配对码：{code}（剩余时间 {time}）\n配对地址：{pair}\n连接地址：{connect}\n1. adb pair <配对地址> {code}\n2. adb connect <连接地址>\n3. adb devices 确认\n地址不通：用 EasyTier 转发配对/连接端口，改连 127.0.0.1:<本地端口>\n窗口过期：让我重新生成配对码',
   } satisfies Record<MessageKey, string>,
 };
 
@@ -269,37 +263,20 @@ function hostOf(address: string): string {
   return index > 0 ? address.slice(0, index) : address;
 }
 
+// One runnable adb command line per pairing endpoint, in pairing order. The
+// connect endpoint is matched by host; without a match only `adb pair` is
+// emitted. An expired window yields no commands.
 export function buildPairingPrompt(
   status: PairingPromptStatus,
-  locale: Locale,
   nowSeconds: number = Math.floor(Date.now() / 1000),
-): string {
+): string[] {
   const pairing = status.pairing;
-  if (!pairing || pairing.expires_at <= nowSeconds) return '';
-  const left = pairing.expires_at - nowSeconds;
-  const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
-  const separator = locale === 'zh-CN' ? '、' : ', ';
+  if (!pairing || pairing.expires_at <= nowSeconds) return [];
   const connects = [...new Set((status.endpoints ?? []).map(stripVsock))];
-  const pair = [...new Set((pairing.endpoints ?? []).map(stripVsock))];
-  // Pair and connect endpoints usually share a host with different ports. When
-  // any pair endpoint has no host match, fall back to the live connect list
-  // instead of leaving the connect address empty.
-  const pairList = pair.length ? pair : connects;
-  const matched: string[] = [];
-  let allMatched = pairList.length > 0;
-  for (const address of pairList) {
+  const pairs = [...new Set((pairing.endpoints ?? []).map(stripVsock))];
+  return pairs.map((address) => {
+    const pairCommand = `adb pair ${address} ${pairing.code}`;
     const connect = connects.find((candidate) => hostOf(candidate) === hostOf(address));
-    if (connect === undefined) allMatched = false;
-    else if (!matched.includes(connect)) matched.push(connect);
-  }
-  const connectList = allMatched ? matched : connects;
-  const connect = connectList.length
-    ? connectList.join(separator)
-    : translate('ai_no_connect', locale);
-  return translate('ai_prompt', locale, {
-    code: pairing.code,
-    time,
-    pair: pairList.join(separator),
-    connect,
+    return connect === undefined ? pairCommand : `${pairCommand} && adb connect ${connect}`;
   });
 }
