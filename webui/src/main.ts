@@ -407,7 +407,7 @@ function clearPairPromptTimer() {
 
 function renderPairPrompt(status: Status) {
   const parent = get('pair-ai');
-  const prompt = buildPairingPrompt(status).join('\n');
+  const prompt = buildPairingPrompt(status, locale);
   if (!prompt) {
     parent.hidden = true;
     parent.dataset.signature = '';
@@ -416,9 +416,10 @@ function renderPairPrompt(status: Status) {
     return;
   }
   parent.hidden = false;
-  // Rebuild the row only when its inputs change; the preview and tooltip track
-  // the exact command text the copy button writes.
+  // Rebuild the row only when its inputs change; the countdown in the preview
+  // and the tooltip is refreshed in place on every poll so it matches the copy.
   const signature = JSON.stringify([
+    locale,
     status.pairing?.code,
     status.pairing?.endpoints,
     status.endpoints,
@@ -436,7 +437,7 @@ function renderPairPrompt(status: Status) {
     button.className = 'copy-btn';
     setCopyButtonContent(button, false);
     button.onclick = () => {
-      const text = buildPairingPrompt(current ?? status).join('\n');
+      const text = buildPairingPrompt(current ?? status, locale);
       if (!text) {
         showToast('copy_failed', true);
         void refresh();
