@@ -11,54 +11,74 @@ const status = {
   },
 };
 
-test('builds the numbered zh-CN prompt with paired endpoints and live values', () => {
+test('builds the zh-CN prompt: header, numbered pair/connect lines, fallbacks', () => {
   const zh = buildPairingPrompt(status, 'zh-CN', 1000);
   assert.equal(
     zh,
     [
-      '【altdb 无线调试接入】用 ADB 连接我的手机（配对码 482917，3:54 后失效）',
-      '1. 配对：adb pair 192.168.31.24:43981 482917（不通换下一组地址：10.126.126.1:43981）',
-      '2. 连接：adb connect 192.168.31.24:5555（对应 10.126.126.1:43981 用 10.126.126.1:5555）',
-      '3. 确认：adb devices 看到 device 即成功',
-      '都连不上：用 EasyTier 转发配对/连接端口后改连 127.0.0.1:<本地端口>',
-      '配对码过期：让我重新生成配对码',
+      '【altdb】ADB 接入（3:54 后失效）',
+      '配对：adb pair 192.168.31.24:43981 482917',
+      '连接：adb connect 192.168.31.24:5555',
+      '配对2：adb pair 10.126.126.1:43981 482917',
+      '连接2：adb connect 10.126.126.1:5555',
+      '确认：adb devices',
+      '连不上：用 EasyTier 转发配对/连接端口后改连 127.0.0.1',
+      '过期：让我重新生成配对码',
     ].join('\n'),
   );
   assert.doesNotMatch(zh, /\{/);
+  assert.doesNotMatch(zh, /&&/);
 });
 
-test('builds the numbered en prompt with paired endpoints and live values', () => {
+test('builds the en prompt: header, numbered pair/connect lines, fallbacks', () => {
   const en = buildPairingPrompt(status, 'en', 1000);
   assert.equal(
     en,
     [
-      '[altdb wireless pairing] Connect to my phone over ADB (code 482917, expires in 3:54)',
-      '1. Pair: adb pair 192.168.31.24:43981 482917 (if unreachable, try next: 10.126.126.1:43981)',
-      '2. Connect: adb connect 192.168.31.24:5555 (for 10.126.126.1:43981 use 10.126.126.1:5555)',
-      '3. Verify: adb devices shows the device',
-      'All unreachable: forward the pair/connect ports via EasyTier, then use 127.0.0.1:<local port>',
-      'Code expired: ask me to regenerate the pairing code',
+      '[altdb] ADB connect (expires in 3:54)',
+      'Pair: adb pair 192.168.31.24:43981 482917',
+      'Connect: adb connect 192.168.31.24:5555',
+      'Pair 2: adb pair 10.126.126.1:43981 482917',
+      'Connect 2: adb connect 10.126.126.1:5555',
+      'Verify: adb devices',
+      'Unreachable: forward the pair/connect ports via EasyTier, then use 127.0.0.1',
+      'Expired: ask me to regenerate the code',
     ].join('\n'),
   );
   assert.doesNotMatch(en, /\{/);
+  assert.doesNotMatch(en, /&&/);
 });
 
-test('single endpoint omits the next-group hint and extra correspondence', () => {
+test('single endpoint keeps bare pair/connect labels without numbers', () => {
   const single = {
     endpoints: ['10.0.0.9:5555'],
     pairing: { code: '000123', expires_at: 2000, endpoints: ['10.0.0.9:43981'] },
   };
-  const zh = buildPairingPrompt(single, 'zh-CN', 1000);
-  assert.match(zh, /\n1\. 配对：adb pair 10\.0\.0\.9:43981 000123\n/);
-  assert.match(zh, /\n2\. 连接：adb connect 10\.0\.0\.9:5555\n/);
-  assert.doesNotMatch(zh, /下一组|对应/);
-  const en = buildPairingPrompt(single, 'en', 1000);
-  assert.match(en, /\n1\. Pair: adb pair 10\.0\.0\.9:43981 000123\n/);
-  assert.match(en, /\n2\. Connect: adb connect 10\.0\.0\.9:5555\n/);
-  assert.doesNotMatch(en, /try next|for 10\./);
+  assert.equal(
+    buildPairingPrompt(single, 'zh-CN', 1000),
+    [
+      '【altdb】ADB 接入（16:40 后失效）',
+      '配对：adb pair 10.0.0.9:43981 000123',
+      '连接：adb connect 10.0.0.9:5555',
+      '确认：adb devices',
+      '连不上：用 EasyTier 转发配对/连接端口后改连 127.0.0.1',
+      '过期：让我重新生成配对码',
+    ].join('\n'),
+  );
+  assert.equal(
+    buildPairingPrompt(single, 'en', 1000),
+    [
+      '[altdb] ADB connect (expires in 16:40)',
+      'Pair: adb pair 10.0.0.9:43981 000123',
+      'Connect: adb connect 10.0.0.9:5555',
+      'Verify: adb devices',
+      'Unreachable: forward the pair/connect ports via EasyTier, then use 127.0.0.1',
+      'Expired: ask me to regenerate the code',
+    ].join('\n'),
+  );
 });
 
-test('deduplicates pairing endpoints in order and lists only matched extra groups', () => {
+test('deduplicates pairing endpoints in order and omits the connect line without a match', () => {
   const dup = {
     endpoints: ['10.0.0.9:5555', '10.0.0.7:5555'],
     pairing: {
@@ -67,37 +87,46 @@ test('deduplicates pairing endpoints in order and lists only matched extra group
       endpoints: ['10.0.0.9:43981', '10.0.0.8:43981', '10.0.0.7:43981', '10.0.0.9:43981'],
     },
   };
-  const zh = buildPairingPrompt(dup, 'zh-CN', 1000);
-  assert.match(zh, /不通换下一组地址：10\.0\.0\.8:43981、10\.0\.0\.7:43981）/);
-  assert.match(
-    zh,
-    /2\. 连接：adb connect 10\.0\.0\.9:5555（对应 10\.0\.0\.7:43981 用 10\.0\.0\.7:5555）/,
+  assert.equal(
+    buildPairingPrompt(dup, 'zh-CN', 1000),
+    [
+      '【altdb】ADB 接入（16:40 后失效）',
+      '配对：adb pair 10.0.0.9:43981 777777',
+      '连接：adb connect 10.0.0.9:5555',
+      '配对2：adb pair 10.0.0.8:43981 777777',
+      '配对3：adb pair 10.0.0.7:43981 777777',
+      '连接3：adb connect 10.0.0.7:5555',
+      '确认：adb devices',
+      '连不上：用 EasyTier 转发配对/连接端口后改连 127.0.0.1',
+      '过期：让我重新生成配对码',
+    ].join('\n'),
   );
-  assert.doesNotMatch(zh, /10\.0\.0\.8:43981 用/);
   const en = buildPairingPrompt(dup, 'en', 1000);
-  assert.match(en, /try next: 10\.0\.0\.8:43981, 10\.0\.0\.7:43981\)/);
-  assert.match(
-    en,
-    /2\. Connect: adb connect 10\.0\.0\.9:5555 \(for 10\.0\.0\.7:43981 use 10\.0\.0\.7:5555\)/,
-  );
+  assert.match(en, /\nPair 2: adb pair 10\.0\.0\.8:43981 777777\nPair 3: adb pair/);
+  assert.match(en, /\nConnect 3: adb connect 10\.0\.0\.7:5555\n/);
+  assert.doesNotMatch(en, /Connect 2/);
 });
 
-test('falls back to the live connect list when the first host has no match', () => {
+test('falls back to the live connect list for the first group and omits connect lines when empty', () => {
   const unmatched = {
     endpoints: ['172.16.0.2:5555'],
     pairing: { code: '111111', expires_at: 1060, endpoints: ['10.0.0.8:43981'] },
   };
-  const zh = buildPairingPrompt(unmatched, 'zh-CN', 1000);
-  assert.match(zh, /\n2\. 连接：adb connect 172\.16\.0\.2:5555\n/);
+  assert.match(
+    buildPairingPrompt(unmatched, 'zh-CN', 1000),
+    /\n配对：adb pair 10\.0\.0\.8:43981 111111\n连接：adb connect 172\.16\.0\.2:5555\n/,
+  );
+  const noConnects = {
+    endpoints: [],
+    pairing: { code: '222222', expires_at: 1060, endpoints: ['10.0.0.8:43981'] },
+  };
+  assert.equal(
+    buildPairingPrompt(noConnects, 'en', 1000).split('\n')[1],
+    'Pair: adb pair 10.0.0.8:43981 222222',
+  );
+  assert.doesNotMatch(buildPairingPrompt(noConnects, 'en', 1000), /adb connect|Connect:/);
   const missing = { pairing: { code: '555555', expires_at: 1060, endpoints: ['10.0.0.8:43981'] } };
-  assert.match(
-    buildPairingPrompt(missing, 'zh-CN', 1000),
-    /\n2\. 连接：暂无可用连接地址，稍后重新复制\n/,
-  );
-  assert.match(
-    buildPairingPrompt(missing, 'en', 1000),
-    /\n2\. Connect: no connect endpoint yet, copy again shortly\n/,
-  );
+  assert.doesNotMatch(buildPairingPrompt(missing, 'zh-CN', 1000), /连接：/);
 });
 
 test('strips vsock prefixes and produces nothing for closed or expired windows', () => {
@@ -106,9 +135,9 @@ test('strips vsock prefixes and produces nothing for closed or expired windows',
     pairing: { code: '111111', expires_at: 1060, endpoints: ['vsock:3:43981'] },
   };
   const zh = buildPairingPrompt(vsock, 'zh-CN', 1000);
-  assert.match(zh, /adb pair 3:43981 111111/);
-  assert.match(zh, /adb connect 3:5555/);
-  assert.match(zh, /1:00 后失效/);
+  assert.equal(zh.split('\n')[1], '配对：adb pair 3:43981 111111');
+  assert.equal(zh.split('\n')[2], '连接：adb connect 3:5555');
+  assert.match(zh.split('\n')[0], /（1:00 后失效）/);
   assert.equal(buildPairingPrompt({ endpoints: [], pairing: null }, 'en', 1000), '');
   assert.equal(
     buildPairingPrompt(

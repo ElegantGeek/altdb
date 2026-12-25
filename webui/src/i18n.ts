@@ -69,18 +69,14 @@ const english = {
   invalid_port: 'Port must be 1024–65535',
   timeout: 'Request timed out, retrying',
   ai_copied: 'AI prompt copied',
-  ai_header:
-    '[altdb wireless pairing] Connect to my phone over ADB (code {code}, expires in {time})',
-  ai_pair: '1. Pair: adb pair {pair} {code}',
-  ai_pair_next: '1. Pair: adb pair {pair} {code} (if unreachable, try next: {next})',
-  ai_connect: '2. Connect: adb connect {connect}',
-  ai_connect_alt: '2. Connect: adb connect {connect} ({extras})',
-  ai_connect_for: 'for {pair} use {connect}',
-  ai_connect_none: '2. Connect: no connect endpoint yet, copy again shortly',
-  ai_verify: '3. Verify: adb devices shows the device',
-  ai_unreachable:
-    'All unreachable: forward the pair/connect ports via EasyTier, then use 127.0.0.1:<local port>',
-  ai_expired: 'Code expired: ask me to regenerate the pairing code',
+  ai_header: '[altdb] ADB connect (expires in {time})',
+  ai_pair: 'Pair: adb pair {pair} {code}',
+  ai_pair_n: 'Pair {n}: adb pair {pair} {code}',
+  ai_connect: 'Connect: adb connect {connect}',
+  ai_connect_n: 'Connect {n}: adb connect {connect}',
+  ai_verify: 'Verify: adb devices',
+  ai_unreachable: 'Unreachable: forward the pair/connect ports via EasyTier, then use 127.0.0.1',
+  ai_expired: 'Expired: ask me to regenerate the code',
 } as const;
 
 export type MessageKey = keyof typeof english;
@@ -160,16 +156,14 @@ export const messages = {
     invalid_port: '端口范围需为 1024–65535',
     timeout: '请求超时，正在重试',
     ai_copied: '已复制 AI 接入提示词',
-    ai_header: '【altdb 无线调试接入】用 ADB 连接我的手机（配对码 {code}，{time} 后失效）',
-    ai_pair: '1. 配对：adb pair {pair} {code}',
-    ai_pair_next: '1. 配对：adb pair {pair} {code}（不通换下一组地址：{next}）',
-    ai_connect: '2. 连接：adb connect {connect}',
-    ai_connect_alt: '2. 连接：adb connect {connect}（{extras}）',
-    ai_connect_for: '对应 {pair} 用 {connect}',
-    ai_connect_none: '2. 连接：暂无可用连接地址，稍后重新复制',
-    ai_verify: '3. 确认：adb devices 看到 device 即成功',
-    ai_unreachable: '都连不上：用 EasyTier 转发配对/连接端口后改连 127.0.0.1:<本地端口>',
-    ai_expired: '配对码过期：让我重新生成配对码',
+    ai_header: '【altdb】ADB 接入（{time} 后失效）',
+    ai_pair: '配对：adb pair {pair} {code}',
+    ai_pair_n: '配对{n}：adb pair {pair} {code}',
+    ai_connect: '连接：adb connect {connect}',
+    ai_connect_n: '连接{n}：adb connect {connect}',
+    ai_verify: '确认：adb devices',
+    ai_unreachable: '连不上：用 EasyTier 转发配对/连接端口后改连 127.0.0.1',
+    ai_expired: '过期：让我重新生成配对码',
   } satisfies Record<MessageKey, string>,
 };
 
@@ -285,10 +279,12 @@ function hostOf(address: string): string {
   return index > 0 ? address.slice(0, index) : address;
 }
 
-// Builds the multi-line pairing prompt: purpose/code/expiry, numbered steps with
-// runnable adb commands (pairing endpoints in order, deduplicated, each paired
-// with the same-host connect endpoint), then unreachable/expired fallbacks.
-// An expired window or missing pairing endpoints yields an empty prompt.
+// Builds the pairing prompt: header with the remaining time, then pair/connect
+// command pairs per pairing endpoint (deduplicated, in pairing order, connect
+// matched by host; numbered from the second group), the verify line and the
+// unreachable/expired fallbacks. The first group falls back to the live
+// connect list when no host matches; groups without a connect endpoint omit
+// their connect line. An expired window yields no prompt.
 export function buildPairingPrompt(
   status: PairingPromptStatus,
   locale: Locale,
@@ -301,41 +297,25 @@ export function buildPairingPrompt(
   if (!pairs.length) return '';
   const left = pairing.expires_at - nowSeconds;
   const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
-  const matched = pairs.map((address) =>
-    connects.find((candidate) => hostOf(candidate) === hostOf(address)),
-  );
-  // Without a same-host match the first group falls back to the live connect
-  // list; extra groups without a match are omitted from step 2.
-  const primaryConnect = matched[0] ?? connects[0];
-  const separator = locale === 'zh-CN' ? '、' : ', ';
-  const lines = [translate('ai_header', locale, { code: pairing.code, time })];
-  lines.push(
-    pairs.length === 1
-      ? translate('ai_pair', locale, { pair: pairs[0], code: pairing.code })
-      : translate('ai_pair_next', locale, {
-          pair: pairs[0],
-          code: pairing.code,
-          next: pairs.slice(1).join(separator),
-        }),
-  );
-  if (primaryConnect === undefined) {
-    lines.push(translate('ai_connect_none', locale));
-  } else {
-    const extras = pairs
-      .slice(1)
-      .flatMap((address, index) => {
-        const connect = matched[index + 1];
-        return connect === undefined
-          ? []
-          : [translate('ai_connect_for', locale, { pair: address, connect })];
-      })
-      .join(locale === 'zh-CN' ? '；' : '; ');
+  const lines = [translate('ai_header', locale, { time })];
+  pairs.forEach((address, index) => {
+    const n = index + 1;
+    const connect =
+      connects.find((candidate) => hostOf(candidate) === hostOf(address)) ??
+      (index === 0 ? connects[0] : undefined);
     lines.push(
-      extras
-        ? translate('ai_connect_alt', locale, { connect: primaryConnect, extras })
-        : translate('ai_connect', locale, { connect: primaryConnect }),
+      n === 1
+        ? translate('ai_pair', locale, { pair: address, code: pairing.code })
+        : translate('ai_pair_n', locale, { n, pair: address, code: pairing.code }),
     );
-  }
+    if (connect !== undefined) {
+      lines.push(
+        n === 1
+          ? translate('ai_connect', locale, { connect })
+          : translate('ai_connect_n', locale, { n, connect }),
+      );
+    }
+  });
   lines.push(
     translate('ai_verify', locale),
     translate('ai_unreachable', locale),
