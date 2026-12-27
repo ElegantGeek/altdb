@@ -1,6 +1,6 @@
 id=altdb
 name=altdb
-version=v@CARGO_VERSION@
+version=v@CARGO_VERSION@-AI.@GIT_COMMIT_COUNT@
 versionCode=@GIT_COMMIT_COUNT@
 author=Nullptr
 description=ADB over TCP or guest-to-host vsock with optional USB rescue

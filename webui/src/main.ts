@@ -708,7 +708,7 @@ function render(status: Status) {
   current = status;
 
   const versionNode = get('version');
-  versionNode.textContent = `v${status.version}`;
+  versionNode.textContent = `v${status.version}-AI.${__COMMIT_COUNT__}`;
   versionNode.hidden = false;
 
   const effectiveState = unavailable ? 'unavailable' : status.state;
