@@ -94,7 +94,10 @@ def main():
         version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"][
             "version"
         ]
-        flash(adb, ROOT / f"dist/altdb-v{version}-arm64.zip", args.reboot)
+        version_code = subprocess.check_output(
+            ["git", "rev-list", "--count", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        flash(adb, ROOT / f"dist/altdb-v{version}-AI.{version_code}-arm64.zip", args.reboot)
 
 
 if __name__ == "__main__":
