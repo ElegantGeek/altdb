@@ -88,7 +88,7 @@ for folder, prefix in [(ROOT / "module", ""), (ROOT / "webui/dist", "webroot/")]
     for path in folder.rglob("*"):
         if path.is_file():
             files[prefix + path.relative_to(folder).as_posix()] = path
-output = ROOT / f"dist/altdb-v{version}-AI.{version_code}-arm64.zip"
+output = ROOT / f"dist/altdb-v{version}-altusb-ai-{version_code}-arm64.zip"
 output.parent.mkdir(exist_ok=True)
 with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
     for name, path in sorted(files.items()):

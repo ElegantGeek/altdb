@@ -97,7 +97,7 @@ def main():
         version_code = subprocess.check_output(
             ["git", "rev-list", "--count", "HEAD"], cwd=ROOT, text=True
         ).strip()
-        flash(adb, ROOT / f"dist/altdb-v{version}-AI.{version_code}-arm64.zip", args.reboot)
+        flash(adb, ROOT / f"dist/altdb-v{version}-altusb-ai-{version_code}-arm64.zip", args.reboot)
 
 
 if __name__ == "__main__":
